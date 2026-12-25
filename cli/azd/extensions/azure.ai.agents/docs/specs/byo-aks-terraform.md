@@ -6,7 +6,7 @@
 
 ### 1.1 产品目标
 
-本文档仅为 Foundry BYO AKS（使用已有 AKS 集群运行 Hosted Agent）增加 Terraform 导出、置备、部署和销毁支持。新增行为必须由有效的 `agentHosting` 配置触发；未配置 `agentHosting` 时，普通 Foundry Terraform、普通 Hosted Agent、Bicep、`microsoft.foundry`、Existing Project 及其他命令路径的生成文件、校验、警告、网络请求、遥测与生命周期行为均不得改变。
+本文档仅为 Foundry BYO AKS（使用已有 AKS 集群运行 Hosted Agent）增加 Terraform 导出、置备、部署和销毁支持。导出时由有效的 `agentHosting` 配置选择 BYO AKS 模板；导出后由生成的 Terraform 文件和标记决定基础设施及其门禁。普通 Foundry Terraform、普通 Hosted Agent、Bicep、`microsoft.foundry`、Existing Project 及其他命令路径的生成文件、校验、警告、网络请求、遥测与生命周期行为均不得改变。
 
 MVP 完成后，用户应能从包含 `agentHosting.clusterResourceId` 的 Greenfield Foundry 项目导出一套单层、公共网络的原生 Terraform 模块，并通过标准 `azd provision` / `azd deploy` / `azd down` 完成完整生命周期。生成的 `.tf` 必须能够脱离 `azd` 由标准 Terraform CLI 执行。
 
@@ -35,6 +35,12 @@ Bicep BYO AKS 是能力上限而非最低交付标准。即使 Bicep 支持某�
 3. 不在 Go 中解析或求值通用 HCL，也不在 `validation-provider` 中重复 Terraform 的部署校验。
 4. 所有实现限制在 `cli/azd/extensions/azure.ai.agents/` 与 `cli/azd/extensions/azure.ai.projects/`（含 `synthesis/`），不要求修改 azd Core。
 5. 不静默降级、不自动切换 Provider，也不在不支持的输入下回退为公共网络或其他部署模式。
+
+### 1.5 Terraform 快照与所有权
+
+与普通 Foundry Terraform 一样，导出读取 `azure.yaml`、本地 `$ref` 和相关环境值，生成 HCL、tfvars 和模板标记。导出后 HCL 与 tfvars 是基础设施的事实来源：用户可以直接维护它们；基础设施相关 YAML 或 `$ref` 的修改不会重新合成或覆盖 Terraform 资源图，若要重新导出须使用新环境和干净目录。tfvars 中保留的 azd 环境变量占位符在每次 azd Terraform Plan 时重新展开。`azure.yaml` 仍控制 Agent 的 package / deploy 和 Core 的 Provider、路径及层选择；改变后者可能改变执行路径，移动资源图或改为分层不属于 MVP 支持范围。
+
+标准单层导出的 `infra/.azd-foundry` 标记用于识别官方 Preview 资源图，不是安全边界。此快照契约不改变 Bicep 和 `microsoft.foundry` 的现有行为，包括 `microsoft.foundry` 路径已有的 YAML 重新合成及磁盘模板处理。
 
 ---
 
@@ -91,7 +97,7 @@ Bicep BYO AKS 是能力上限而非最低交付标准。即使 Bicep 支持某�
 
 ### 3.1 触发条件与隔离边界
 
-BYO AKS Terraform 模板只在以下条件全部满足时生成：
+导出时解析 `azure.yaml` 及其本地 `$ref`，BYO AKS Terraform 模板只在以下条件全部满足时生成：
 
 1. 用户显式选择 `--infra=terraform`；
 2. 项目恰好包含一个不带 `endpoint:` 的 Greenfield `azure.ai.project` 服务，合成结果 `Result.Hosting != nil`，且 `agentHosting.clusterResourceId` 有效；
@@ -103,9 +109,9 @@ BYO AKS Terraform 模板只在以下条件全部满足时生成：
 
 MVP 不迁移已有普通 Terraform，也不支持复用或导入已有 Foundry 目标 Resource Group。普通 Account 与 BYO AKS Account 不支持在同一 Terraform state 中原地切换；用户必须使用新环境和干净导出目录。导出流程不尝试解析 state，也不查询 Resource Group 内已有资源。
 
-BYO AKS Terraform 目录必须写入独立模板标记，例如 `.azd-foundry` 中的 `terraform-byo-aks-v1`。若 `azure.yaml` 使用 `provider: terraform` 并声明 `agentHosting`，但当前目录没有匹配的 BYO AKS 模板标记，`azd provision` / `azd provision --preview` 必须在 Terraform 执行前拒绝，并指引用户使用新环境从干净项目重新运行 `azd ai agent init --infra=terraform`。不通过解析 `.tf` 判断模板类型。
+标准导出在 `infra/.azd-foundry` 写入 `terraform-byo-aks-v1`，其所有权与生命周期遵循 [Terraform 快照与所有权](#15-terraform-快照与所有权)；运行时检查见 [Preview 门禁](#310-preview-门禁)。
 
-AKS Resource Group 不得由该 Terraform 模块管理。即使 AKS 不在 tfstate 中，销毁 `azurerm_resource_group` 仍会删除该组内的外部资源；因此 AKS 与 Foundry 目标 Resource Group 位于同一 Subscription 且 Resource Group 名称相同时，必须在导出或 plan 前失败。
+AKS Resource Group 不得由该 Terraform 模块管理。即使 AKS 不在 tfstate 中，销毁 `azurerm_resource_group` 仍会删除该组内的外部资源；因此 AKS 与 Foundry 目标 Resource Group 位于同一 Subscription 且 Resource Group 名称相同时，必须在导出时或 Terraform Plan 中、Azure 写操作前失败。
 
 ### 3.2 BYO AKS 专用模板集合
 
@@ -134,7 +140,7 @@ variable "agent_hosting" {
 }
 ```
 
-`main.tfvars.json` 将 `agentHosting.clusterResourceId` 写入该对象并保留 `${AKS_CLUSTER_ID}` 占位符。客户直接使用 Terraform CLI 时必须提供已解析的具体值或对应 `TF_VAR_*`。
+`main.tfvars.json` 在导出时将解析 `$ref` 后的 `agentHosting.clusterResourceId` 写入该对象，并保留原有环境变量引用（例如 `${AKS_CLUSTER_ID}`）。直接使用 Terraform CLI 时必须按 Terraform 变量优先级提供已解析的具体值。
 
 若 YAML 中提供 Storage 或 Identity 的可选资源 ID，MVP 导出必须在写文件前明确拒绝，并指向 Follow-up Enhancement 的支持状态。
 
@@ -236,10 +242,11 @@ BYO Writer 复用 helper 生成的 Monitoring 文件和变量，但始终保留 
 `AZD_ALPHA_ENABLE_AGENTS_BYO_AKS=true` 只从当前进程环境读取；`azd env set` 和 service `env:` 不启用该开关，CI 必须显式设置。
 
 - Agents 扩展在 BYO AKS Terraform 导出写文件前执行门禁；
-- Projects 扩展在 `preprovision` 中执行 `azd provision` / `azd up` 的硬门禁；
-- Projects 扩展注册 `ValidationCheckTypeProvision` 只读检查，覆盖 `azd provision --preview` 并在普通 provision 前提前报告。
+- Projects 扩展注册 `ValidationCheckTypeProvision` 只读客户端检查，覆盖 `azd provision`、`azd up` 和 `azd provision --preview`。
 
-导出门禁在用户请求 `--infra=terraform` 且合成结果 `Result.Hosting != nil` 时生效。Provision / Preview 门禁只在 Terraform Provider、有效 `agentHosting` 和 `terraform-byo-aks-v1` 模板标记同时存在时生效。上述检查不改变 Bicep、`microsoft.foundry` 或普通 Terraform 的现有门禁路径，不解析 Terraform、不访问 Azure、不修改文件。
+导出门禁在用户请求 `--infra=terraform` 且解析 `$ref` 后的合成结果 `Result.Hosting != nil` 时生效。Provision / Preview 客户端检查仅在标准单层 Terraform 布局的 `infra/.azd-foundry` 匹配 BYO 标记时生效，不合成 YAML 或解析 HCL 来推断模板类型，也不发现其他目录中的标记。普通标记或缺少标记不触发该检查；标记读取错误须明确报告。检查不访问 Azure、不修改文件，也不改变其他路径的现有行为。
+
+Provision / Preview 检查遵循 azd 客户端校验配置：`validation.provision=off` 时该检查不运行，不存在额外的 `preprovision` 硬门禁。此设置不影响导出时的功能门禁。
 
 `azd deploy` 和 `azd down` 不要求该开关，确保已部署 Agent 可更新且资源可清理。用户直接运行标准 `terraform plan/apply/destroy` 时不经过扩展门禁；生成的 Terraform 模块仍必须能够独立运行。
 
@@ -281,14 +288,15 @@ BYO Writer 复用 helper 生成的 Monitoring 文件和变量，但始终保留 
 
 ### 5.2 Preview 门禁
 
-- 未设置开关时，导出和 Provision 硬门禁明确报告 `feature_not_enabled` 与需要设置的环境变量；Preview 返回错误级别 Validation 结果并阻止 Terraform Plan；
-- 导出门禁不修改 `azure.yaml` 或创建 `infra/`；运行时门禁不修改已有基础设施文件、不运行 Terraform、不调用 Azure 写 API；
-- 开关不影响非 BYO AKS 项目。
+- 未设置开关时，导出明确报告 `feature_not_enabled` 和所需环境变量，且不写入项目文件；客户端校验启用时，标准布局的 BYO 标记使 Provision 和 Preview 返回错误级别 Validation 结果并阻止 Terraform Plan。设置开关后检查放行；
+- `validation.provision=off` 时 Provision 和 Preview 跳过此检查，但不影响导出门禁；直接运行 Terraform 不经过导出或客户端检查；
+- 检查不修改基础设施文件或调用 Azure；普通 Terraform 不受影响。标记与配置修改的行为见 [快照变更矩阵](#快照变更矩阵)。
 
 ### 5.3 公共网络导出
 
 - 单层 Greenfield 项目成功导出 BYO AKS 专用 Terraform；
-- 导出目录包含 `terraform-byo-aks-v1` 模板标记；
+- 内联和 `$ref` 中等价的 Hosting 配置生成等价的基础设施；两者中的不支持输入均在写文件前拒绝；
+- 标准导出目录的 `infra/.azd-foundry` 包含 `terraform-byo-aks-v1` 模板标记；
 - `main.tfvars.json` 包含 `agent_hosting.cluster_resource_id`；
 - Account、Project、Models、Storage、Identities 和 RBAC 图完整；
 - 标准 outputs 与普通 Foundry Terraform 保持一致；
@@ -322,25 +330,35 @@ BYO Writer 复用 helper 生成的 Monitoring 文件和变量，但始终保留 
 - 真实 Azure 首次 `apply` 成功；
 - 紧接的第二次 `plan` 为零变更；
 - `destroy` 清理模板受管资源，但外部 AKS 保持不变；
-- AKS 与 Foundry 目标 Resource Group 的完整作用域相同时在导出或 plan 前失败；
+- AKS 与 Foundry 目标 Resource Group 的完整作用域相同时在导出时或 Terraform Plan 中、Azure 写操作前失败；
 - MVP 使用新建的专用 Foundry Resource Group，不复用或导入已有 Resource Group；
 - 同 Tenant 跨 Subscription AKS 的读取和角色分配成功，跨 Tenant 输入明确失败；
 - 中途失败后可安全重试。
 
-### 5.8 MVP 明确拒绝的输入
+#### 快照变更矩阵
+
+每行从独立的标准导出项目出发，修改后运行 Provision / Preview 并核对结果：
+
+| 修改 | 预期 |
+|---|---|
+| HCL | Terraform 使用修改后的资源图，azd 不覆盖文件。 |
+| 静态 tfvars 值 | Terraform 使用修改后的值，azd 不从 YAML 恢复旧值。 |
+| tfvars 引用的 azd 环境变量 | 每次 Plan 展开当前环境值，tfvars 模板保持不变。 |
+| YAML / `$ref` 基础设施字段 | 不重新生成 Terraform；保留 BYO 标记时客户端检查仍适用。Agent package / deploy 仍使用其相关配置。 |
+| Provider、路径或层声明 | Core 可选择不同执行路径；移动资源图或分层不受支持，不保证发现标记或保留检查。 |
+| 标准路径下的标记 | BYO 标记触发客户端检查；普通或缺失标记不触发，也不因 YAML Hosting 新增拒绝；读取错误明确报告。 |
+
+### 5.8 MVP 导出时明确拒绝的输入
 
 - `network:`；
 - `endpoint:` Existing Project；
-- 已有 Terraform 文件、普通 Terraform state 或需要迁移的普通 Foundry Account；
-- `provider: terraform` 与 `agentHosting` 同时存在，但目录缺少 `terraform-byo-aks-v1` 模板标记；
+- 目标目录已有 Terraform 文件或其他本地可识别的冲突；不支持迁移普通 Terraform state 或普通 Foundry Account，但导出不解析 state 以检测它们；
 - 其他 `infra.layers`；
-- AKS 与 Foundry 目标 Resource Group 的完整作用域相同；
-- 跨 Tenant AKS；
 - `codeConfiguration` / ZIP Code；
 - 源码构建使用 `AZURE_CONTAINER_REGISTRY_RESOURCE_ID` 或 `--acr-resource-id` 选择外部 ACR；
 - MVP 中非空的 Storage / Identity 资源 ID。
 
-YAML 和本地配置中的不支持项必须在导出写文件前拒绝。Tenant、AKS 和 Agent Pool 等云端事实可以通过 Terraform Plan 执行只读查询，但必须在 Azure 写操作前失败。所有拒绝均需提供可执行的替代建议。
+YAML 和本地配置中的不支持项必须在导出写文件前拒绝，包括通过 `$ref` 引入的配置；不在 Provision 时重新从 YAML 判断这些导出限制。Tenant、AKS 和 Agent Pool 等云端事实可以通过 Terraform Plan 执行只读查询，但必须在 Azure 写操作前失败。所有拒绝均需提供可执行的替代建议。
 
 ---
 
@@ -359,6 +377,7 @@ YAML 和本地配置中的不支持项必须在导出写文件前拒绝。Tenant
 - 无 ACR 与模板新建 ACR；
 - 公开和私有预构建镜像配置；
 - 所有明确拒绝场景；
+- [快照变更矩阵](#快照变更矩阵)及客户端检查；
 - 普通 Terraform 导出文件列表和内容保持不变。
 
 ### 6.3 Preview 转正前
