@@ -97,7 +97,7 @@ Bicep BYO AKS 是能力上限而非最低交付标准。即使 Bicep 支持某�
 
 ### 3.1 触发条件与隔离边界
 
-导出时解析 `azure.yaml` 及其本地 `$ref`，BYO AKS Terraform 模板只在以下条件全部满足时生成：
+导出时解析 `azure.yaml` 及其本地 `$ref`。azd Core 要求项目服务的 `host: azure.ai.project` 直接声明在 `azure.yaml` 中；本地 `$ref` 可以提供扩展拥有的项目字段，例如 `agentHosting`、`network`、`deployments` 和 `monitoring`，但不能替代内联 `host`。BYO AKS Terraform 模板只在以下条件全部满足时生成：
 
 1. 用户显式选择 `--infra=terraform`；
 2. 项目恰好包含一个不带 `endpoint:` 的 Greenfield `azure.ai.project` 服务，合成结果 `Result.Hosting != nil`，且 `agentHosting.clusterResourceId` 有效；
@@ -295,7 +295,7 @@ Provision / Preview 检查遵循 azd 客户端校验配置：`validation.provisi
 ### 5.3 公共网络导出
 
 - 单层 Greenfield 项目成功导出 BYO AKS 专用 Terraform；
-- 内联和 `$ref` 中等价的 Hosting 配置生成等价的基础设施；两者中的不支持输入均在写文件前拒绝；
+- 两种配置均在 `azure.yaml` 中保留 `host: azure.ai.project`；将等价的 `agentHosting` 等扩展字段内联或通过本地 `$ref` 提供，生成等价的基础设施，不支持的输入均在写文件前拒绝；
 - 标准导出目录的 `infra/.azd-foundry` 包含 `terraform-byo-aks-v1` 模板标记；
 - `main.tfvars.json` 包含 `agent_hosting.cluster_resource_id`；
 - Account、Project、Models、Storage、Identities 和 RBAC 图完整；
